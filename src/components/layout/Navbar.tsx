@@ -1,26 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import { useLanguage } from '../../context/LanguageContext';
-import { useAuth } from '../../context/AuthContext';
 import { siteContent } from '../../data/translations';
 import { EthiopianCross } from '../common/EthiopianCross';
-import { Menu, X, Globe, UserPlus, Sliders, Shield, User, LogIn, ChevronDown, LogOut, Building2 } from 'lucide-react';
+import { Menu, X, Globe, UserPlus, Sliders } from 'lucide-react';
 import logoImg from '../../assets/logo.jpg';
 
 interface NavbarProps {
   onOpenRegister: () => void;
-  onOpenAuth: () => void;
-  onOpenPortal: () => void;
   onOpenCustomization: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({ 
   onOpenRegister, 
-  onOpenAuth, 
-  onOpenPortal, 
   onOpenCustomization 
 }) => {
   const { language, toggleLanguage, isAmharic } = useLanguage();
-  const { currentUser, isAuthenticated, logout } = useAuth();
   const t = siteContent[language];
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -36,7 +30,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const navLinks = [
     { label: t.navHome, href: "#hero" },
     { label: t.navAbout, href: "#about" },
-    { label: isAuthenticated ? t.navDepartments : (isAmharic ? "አዲስ ምዝገባ" : "Registration"), href: "#departments" },
+    { label: isAmharic ? "አዲስ ምዝገባ" : "Registration", href: "#departments" },
     { label: t.navCourses, href: "#courses" },
     { label: t.navMedia, href: "#media" },
     { label: t.navDonate, href: "#donate" },
@@ -110,52 +104,6 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span>{isAmharic ? 'EN' : 'አማ'}</span>
             </button>
 
-            {/* Authentication / Portal Dashboard Button */}
-            {isAuthenticated ? (
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={onOpenPortal}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-xs shadow-md transition-all cursor-pointer hover:scale-105"
-                  title={isAmharic ? "ወደ 14ቱ ክፍላት ማስተዳደሪያ ገጽ (ሁለተኛ ገጽ)" : "Go to Departments Management Page"}
-                >
-                  <Building2 size={13} />
-                  <span>{isAmharic ? 'የክፍላት አስተዳደር ገጽ' : 'Departments Page'}</span>
-                </button>
-
-                <button
-                  onClick={onOpenPortal}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#0a2724] border border-amber-500/50 hover:border-amber-400 text-white text-xs font-bold transition-all cursor-pointer"
-                  title={currentUser?.name}
-                >
-                  {currentUser?.role === 'leadership' ? (
-                    <Shield size={13} className="text-amber-400" />
-                  ) : (
-                    <User size={13} className="text-amber-400" />
-                  )}
-                  <span className="max-w-[75px] truncate">
-                    {currentUser?.role === 'leadership' ? (isAmharic ? 'ሥራ አመራር' : 'Leadership') : currentUser?.name}
-                  </span>
-                </button>
-
-                <button
-                  onClick={logout}
-                  className="p-1.5 rounded-full border border-red-500/50 hover:border-red-400 text-red-400 hover:text-white hover:bg-red-500/20 transition-all cursor-pointer"
-                  title={isAmharic ? "ውጣ (Sign Out)" : "Sign Out"}
-                >
-                  <LogOut size={13} />
-                </button>
-              </div>
-            ) : (
-              <button
-                onClick={onOpenAuth}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0a2724] border border-amber-500/50 hover:border-amber-400 text-amber-300 hover:text-white text-xs font-bold transition-all cursor-pointer shadow-sm hover:scale-105"
-                title={isAmharic ? "የአስተዳደርና የተማሪ መግቢያ" : "Admin & Student Sign In"}
-              >
-                <LogIn size={13} className="text-amber-400" />
-                <span>{isAmharic ? 'ይግቡ / አስተዳደር' : 'Sign In / Admin'}</span>
-              </button>
-            )}
-
             {/* Register Call to Action */}
             <button
               onClick={onOpenRegister}
@@ -209,42 +157,6 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
 
           <div className="pt-3 border-t border-emerald-800/50 flex flex-col gap-2">
-            {isAuthenticated ? (
-              <div className="flex flex-col gap-2">
-                <button
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    onOpenPortal();
-                  }}
-                  className="w-full py-2.5 rounded-lg bg-[#0a2724] border border-amber-400 text-amber-300 font-bold text-xs flex items-center justify-center gap-2"
-                >
-                  <Shield size={14} />
-                  <span>{isAmharic ? 'ወደ አስተዳደር / ተማሪ ፖርታል ግባ' : 'Open Portal Dashboard'}</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    logout();
-                  }}
-                  className="w-full py-2 rounded-lg bg-red-950/40 border border-red-500/50 text-red-300 font-semibold text-xs flex items-center justify-center gap-2 hover:bg-red-900/50 transition-colors"
-                >
-                  <LogOut size={14} />
-                  <span>{isAmharic ? 'ከመለያ ውጣ (Sign Out)' : 'Sign Out'}</span>
-                </button>
-              </div>
-            ) : (
-              <button
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onOpenAuth();
-                }}
-                className="w-full py-2.5 rounded-lg bg-[#0a2724] border border-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2"
-              >
-                <LogIn size={14} className="text-amber-400" />
-                <span>{isAmharic ? 'የአስተዳዳሪ / የተማሪ መግቢያ' : 'Sign In'}</span>
-              </button>
-            )}
-
             <button
               onClick={() => {
                 setMobileMenuOpen(false);

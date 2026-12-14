@@ -625,11 +625,6 @@ export const CustomizationProvider: React.FC<{ children: React.ReactNode }> = ({
     const updated = { ...announcement, ...partial };
     setAnnouncementState(updated);
     localStorage.setItem('ft_announcement', JSON.stringify(updated));
-    try {
-      await api.updateAnnouncement(updated, 'leadership');
-    } catch (e) {
-      // Local fallback
-    }
   };
 
   const updateDepartmentSettings = async (deptId: string, settings: Partial<DepartmentSettings>) => {
@@ -656,12 +651,6 @@ export const CustomizationProvider: React.FC<{ children: React.ReactNode }> = ({
     };
     setDepartmentSettingsState(updated);
     localStorage.setItem('ft_dept_settings', JSON.stringify(updated));
-
-    try {
-      await api.updateDepartment(deptId, settings, 'leadership', deptId);
-    } catch (e) {
-      // Local fallback
-    }
   };
 
   useEffect(() => {

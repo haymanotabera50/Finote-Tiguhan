@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { useLanguage } from '../../context/LanguageContext';
 import { siteContent } from '../../data/translations';
-import { useAuth } from '../../context/AuthContext';
+import { api } from '../../services/api';
 import { departmentsData } from '../../data/departmentsData';
+import { StudentRegistrationRecord } from '../../types/auth';
 import { EthiopianCross } from '../common/EthiopianCross';
 import { X, CheckCircle2, User, Phone, MapPin, Sparkles, Download, Heart } from 'lucide-react';
 import confetti from 'canvas-confetti';
@@ -19,7 +20,6 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   preselectedDeptId = ''
 }) => {
   const { language, isAmharic } = useLanguage();
-  const { addRegistration } = useAuth();
   const t = siteContent[language];
 
   const [fullName, setFullName] = useState('');
@@ -45,7 +45,7 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
       const generatedCode = 'FT-' + Math.floor(100000 + Math.random() * 900000);
       setRegCode(generatedCode);
 
-      await addRegistration({
+      const regPayload = {
         regCode: generatedCode,
         fullName,
         christianName,
@@ -56,7 +56,22 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
         address,
         category: category as 'children' | 'adult' | 'choir' | 'volunteer',
         departmentId: selectedDept || (category === 'children' ? 'children' : category === 'choir' ? 'choir' : 'education')
-      });
+      };
+
+      try {
+        const record = await api.createRegistration(regPayload);
+        const existing: StudentRegistrationRecord[] = JSON.parse(localStorage.getItem('ft_registrations') || '[]');
+        localStorage.setItem('ft_registrations', JSON.stringify([record, ...existing]));
+      } catch {
+        const fallbackRecord: StudentRegistrationRecord = {
+          ...regPayload,
+          id: 'reg-' + Date.now(),
+          registeredAt: new Date().toISOString().split('T')[0],
+          status: 'pending'
+        };
+        const existing: StudentRegistrationRecord[] = JSON.parse(localStorage.getItem('ft_registrations') || '[]');
+        localStorage.setItem('ft_registrations', JSON.stringify([fallbackRecord, ...existing]));
+      }
 
       setSubmitting(false);
       setIsSuccess(true);

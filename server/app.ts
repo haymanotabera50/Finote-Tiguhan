@@ -2,7 +2,6 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { apiRouter } from './routes.js';
-import { renderAdminHtml } from './adminHtml.js';
 
 dotenv.config();
 
@@ -37,11 +36,6 @@ app.use((req, res, next) => {
     return next();
   }
   express.urlencoded({ extended: true })(req, res, () => next());
-});
-
-// Visual Admin Portal & Database Gateway (for browser requests)
-app.get(['/', '/admin', '/login', '/dashboard'], (_req, res) => {
-  res.type('html').send(renderAdminHtml());
 });
 
 // Health check endpoint

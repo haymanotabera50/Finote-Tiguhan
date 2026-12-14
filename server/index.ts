@@ -9,7 +9,6 @@ async function startServer() {
   app.listen(PORT, () => {
     console.log(`[Server] Express Backend is listening on port ${PORT}`);
     console.log(`[Server] API available at: http://localhost:${PORT}/api`);
-    console.log(`[Server] Admin Portal at: http://localhost:${PORT}/admin`);
   });
 }
 

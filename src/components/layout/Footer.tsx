@@ -54,7 +54,7 @@ export const Footer: React.FC = () => {
               </li>
               <li>
                 <a href="#departments" className="hover:text-amber-300 transition-colors">
-                  {t.navDepartments}
+                  {language === 'am' ? 'አዲስ ምዝገባ' : 'Registration'}
                 </a>
               </li>
               <li>

@@ -12,6 +12,7 @@ interface LocalStoreData {
   departmentSettings: Record<string, Record<string, unknown>>;
   announcement: Record<string, unknown>;
   contactMessages: Array<Record<string, unknown>>;
+  accessLogs?: Array<Record<string, unknown>>;
 }
 
 const defaultData: LocalStoreData = {
@@ -142,7 +143,8 @@ const defaultData: LocalStoreData = {
     updatedBy: "ሥራ አመራር ክፍል",
     updatedAt: "2026-09-30"
   },
-  contactMessages: []
+  contactMessages: [],
+  accessLogs: []
 };
 
 function ensureDirExists() {

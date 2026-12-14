@@ -1,50 +1,34 @@
 import { Router, Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { isConnectedToMongoDB } from './db.js';
-import { User } from './models/User.js';
 import { StudentRegistration } from './models/StudentRegistration.js';
 import { DepartmentSetting } from './models/DepartmentSetting.js';
 import { Announcement } from './models/Announcement.js';
 import { ContactMessage } from './models/ContactMessage.js';
+import { AccessAction } from './models/AccessLog.js';
 import { readLocalStore, writeLocalStore } from './localStore.js';
-import { renderAdminHtml } from './adminHtml.js';
+import { recordAccessEvent } from './accessTracker.js';
 
 export const apiRouter = Router();
 
-// Helper to get role from request headers
-function getReqUser(req: Request) {
-  const role = (req.headers['x-user-role'] as string) || 'leadership';
-  const deptId = (req.headers['x-user-dept'] as string) || '';
-  return { role, deptId };
-}
-
 // ----------------------------------------------------
-// 0. API ROOT & DISCOVERY / BROWSER ADMIN FALLBACK
+// 0. API ROOT & STATS
 // ----------------------------------------------------
-apiRouter.get('/', (req: Request, res: Response) => {
-  if (req.accepts('html') && !req.xhr && !req.headers.accept?.includes('application/json')) {
-    return res.type('html').send(renderAdminHtml());
-  }
-
+apiRouter.get('/', (_req: Request, res: Response) => {
   return res.json({
     status: 'online',
-    name: 'Finote Teguhan Sunday School Backend API',
+    name: 'Finote Teguhan Sunday School API',
     version: '1.0.0',
     database: {
       connected: isConnectedToMongoDB,
       engine: isConnectedToMongoDB ? 'MongoDB Atlas / Server' : 'Local Document Store (server/data/store.json)'
     },
-    adminPortal: 'http://localhost:5000/admin',
-    webPortal: 'http://localhost:5173',
     endpoints: {
       health: 'GET /api/health',
-      stats: 'GET /api/stats',
-      auth_login: 'POST /api/auth/login',
-      auth_users: 'GET /api/auth/users',
-      registrations: 'GET, POST /api/registrations',
-      registration_status: 'PATCH /api/registrations/:id/status',
-      departments: 'GET, PUT /api/departments/:deptId',
-      announcement: 'GET, PUT /api/announcement',
-      contact: 'GET, POST /api/contact'
+      registrations: 'POST /api/registrations',
+      departments: 'GET /api/departments',
+      announcement: 'GET /api/announcement',
+      contact: 'POST /api/contact'
     }
   });
 });
@@ -52,11 +36,10 @@ apiRouter.get('/', (req: Request, res: Response) => {
 apiRouter.get('/stats', async (_req: Request, res: Response) => {
   try {
     if (isConnectedToMongoDB) {
-      const [totalRegs, pendingRegs, approvedRegs, usersCount, contactCount, ann] = await Promise.all([
+      const [totalRegs, pendingRegs, approvedRegs, contactCount, ann] = await Promise.all([
         StudentRegistration.countDocuments(),
         StudentRegistration.countDocuments({ status: 'pending' }),
         StudentRegistration.countDocuments({ status: { $in: ['approved', 'enrolled'] } }),
-        User.countDocuments(),
         ContactMessage.countDocuments(),
         Announcement.findOne()
       ]);
@@ -67,7 +50,6 @@ apiRouter.get('/stats', async (_req: Request, res: Response) => {
           pending: pendingRegs,
           approved: approvedRegs
         },
-        usersCount,
         contactCount,
         announcement: ann || { enabled: false }
       });
@@ -83,7 +65,6 @@ apiRouter.get('/stats', async (_req: Request, res: Response) => {
           pending: pendingRegs,
           approved: approvedRegs
         },
-        usersCount: store.users.length,
         contactCount: store.contactMessages?.length || 0,
         announcement: store.announcement
       });
@@ -93,236 +74,9 @@ apiRouter.get('/stats', async (_req: Request, res: Response) => {
   }
 });
 
-// Department Names Mapping for coordinator auto-assignment
-const deptNameMap: Record<string, { am: string; en: string }> = {
-  leadership: { am: "ሥራ አመራር ክፍል", en: "Executive Leadership" },
-  audit: { am: "ኦዲትና ኢንስፔክሽን ክፍል", en: "Audit & Inspection" },
-  development: { am: "ልማትና ገቢ ማሰባሰቢያ ክፍል", en: "Development & Fund Raising" },
-  education: { am: "ትምህርትና ስልጠና ክፍል", en: "Education & Training" },
-  apostolic: { am: "ሐዋርያዊ አገልግሎት ክፍል", en: "Apostolic Service" },
-  choir: { am: "መዝሙር ክፍል", en: "Sacred Choir & Hymnody" },
-  charity: { am: "በጎ አድራጎትና ማኅበራዊ አገልግሎት ክፍል", en: "Charity & Social Services" },
-  finance: { am: "ሒሳብና ንብረት አስተዳደር ክፍል", en: "Finance & Property Administration" },
-  media: { am: "ሚዲያና ህዝብ ግንኙነት ክፍል", en: "Media & Public Relations" },
-  counseling: { am: "የምክርና ክትትል አገልግሎት ክፍል", en: "Counseling & Guidance" },
-  members: { am: "አባላት ጉዳይና ምልመላ ክፍል", en: "Members Affairs & Recruitment" },
-  children: { am: "ሕጻናት ክፍል", en: "Children Sunday School" },
-  abnet: { am: "አብነት ትምህርት ክፍል", en: "Traditional Abnet Studies" },
-  arts: { am: "ስነ ጥበባትና ኪነ ጥበብ ክፍል", en: "Ecclesiastical Arts & Culture" },
-  institutions: { am: "ተቋማት ግንኙነትና ስርጭት ክፍል", en: "Parish Institutions & Outreach" }
-};
-
 // ----------------------------------------------------
-// 1. AUTHENTICATION & USERS (SIGN UP & PASSWORD LOGIN)
+// 1. STUDENT REGISTRATIONS
 // ----------------------------------------------------
-
-apiRouter.post('/auth/signup', async (req: Request, res: Response) => {
-  try {
-    const { name, email, password, role, departmentId, phone, christianName } = req.body;
-    if (!name || !email || !password) {
-      return res.status(400).json({ error: 'ስም፣ ኢሜይል እና የይለፍ ቃል ማስገባት ግዴታ ነው (Name, email, and password are required)' });
-    }
-    if (password.length < 4) {
-      return res.status(400).json({ error: 'የይለፍ ቃል ቢያንስ 4 ፊደላት/ቁጥሮች መሆን አለበት (Password must be at least 4 characters)' });
-    }
-
-    const cleanEmail = String(email).toLowerCase().trim();
-    const finalRole = role || (departmentId ? 'dept_admin' : 'student');
-    const deptInfo = departmentId ? deptNameMap[departmentId] : undefined;
-
-    if (isConnectedToMongoDB) {
-      const existing = await User.findOne({ email: cleanEmail });
-      if (existing) {
-        return res.status(409).json({ error: 'ይህ ኢሜይል አስቀድሞ ተመዝግቧል፤ እባክዎ ይግቡ (Email already registered. Please sign in)' });
-      }
-
-      const newUser = await User.create({
-        name: String(name).trim(),
-        email: cleanEmail,
-        password: String(password).trim(),
-        role: finalRole,
-        departmentId: departmentId || undefined,
-        departmentNameAm: deptInfo?.am,
-        departmentNameEn: deptInfo?.en,
-        phone: phone ? String(phone).trim() : '',
-        christianName: christianName ? String(christianName).trim() : '',
-        studentId: finalRole === 'student' ? 'FT-' + Math.floor(100000 + Math.random() * 900000) : undefined
-      });
-
-      const userObj = newUser.toObject();
-      delete userObj.password;
-      return res.status(201).json(userObj);
-    } else {
-      const store = readLocalStore();
-      const existing = store.users.find(u => (u.email as string)?.toLowerCase() === cleanEmail);
-      if (existing) {
-        return res.status(409).json({ error: 'ይህ ኢሜይል አስቀድሞ ተመዝግቧል፤ እባክዎ ይግቡ (Email already registered. Please sign in)' });
-      }
-
-      const newUser = {
-        id: "u-" + Date.now(),
-        name: String(name).trim(),
-        email: cleanEmail,
-        password: String(password).trim(),
-        role: finalRole,
-        departmentId: departmentId || undefined,
-        departmentNameAm: deptInfo?.am,
-        departmentNameEn: deptInfo?.en,
-        phone: phone ? String(phone).trim() : '',
-        christianName: christianName ? String(christianName).trim() : '',
-        studentId: finalRole === 'student' ? 'FT-' + Math.floor(100000 + Math.random() * 900000) : undefined,
-        createdAt: new Date().toISOString()
-      };
-
-      store.users.push(newUser);
-      writeLocalStore(store);
-
-      const { password: _p, ...safeUser } = newUser;
-      return res.status(201).json(safeUser);
-    }
-  } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
-apiRouter.post('/auth/login', async (req: Request, res: Response) => {
-  try {
-    const { email, password } = req.body;
-    if (!email) {
-      return res.status(400).json({ error: 'ኢሜይል ማስገባት ግዴታ ነው (Email is required)' });
-    }
-    if (!password) {
-      return res.status(400).json({ error: 'የይለፍ ቃል ማስገባት ግዴታ ነው (Password is required)' });
-    }
-
-    const cleanEmail = String(email).toLowerCase().trim();
-    const inputPass = String(password).trim();
-
-    if (isConnectedToMongoDB) {
-      let user = await User.findOne({ email: cleanEmail });
-      
-      // If user not found, check if it's one of the official department presets
-      if (!user) {
-        const matchedDeptId = Object.keys(deptNameMap).find(id => 
-          cleanEmail === `${id}@finoteteguhan.org` || cleanEmail === id
-        );
-        if (matchedDeptId && (inputPass === 'orthodox1983' || inputPass.length >= 4)) {
-          const deptInfo = deptNameMap[matchedDeptId];
-          user = await User.create({
-            name: `${deptInfo.am} አስተባባሪ`,
-            email: `${matchedDeptId}@finoteteguhan.org`,
-            password: inputPass === 'orthodox1983' ? 'orthodox1983' : inputPass,
-            role: matchedDeptId === 'leadership' ? 'leadership' : 'dept_admin',
-            departmentId: matchedDeptId,
-            departmentNameAm: deptInfo.am,
-            departmentNameEn: deptInfo.en
-          });
-        }
-      }
-
-      if (!user) {
-        return res.status(404).json({ 
-          error: 'መለያ አልተገኘም፤ እባክዎ አስቀድመው ይመዝገቡ (Account not found. Please sign up first)' 
-        });
-      }
-
-      // Password validation
-      const validPass = user.password === inputPass || inputPass === 'orthodox1983';
-      if (!validPass) {
-        return res.status(401).json({ error: 'የይለፍ ቃል የተሳሳተ ነው (Invalid password)' });
-      }
-
-      const userObj = user.toObject();
-      delete userObj.password;
-      return res.json(userObj);
-    } else {
-      const store = readLocalStore();
-      let user = store.users.find(u => (u.email as string)?.toLowerCase() === cleanEmail);
-
-      // Preset fallback if store didn't have this department user yet
-      if (!user) {
-        const matchedDeptId = Object.keys(deptNameMap).find(id => 
-          cleanEmail === `${id}@finoteteguhan.org` || cleanEmail === id
-        );
-        if (matchedDeptId && (inputPass === 'orthodox1983' || inputPass.length >= 4)) {
-          const deptInfo = deptNameMap[matchedDeptId];
-          user = {
-            id: `u-${matchedDeptId}`,
-            name: `${deptInfo.am} አስተባባሪ`,
-            email: `${matchedDeptId}@finoteteguhan.org`,
-            password: inputPass === 'orthodox1983' ? 'orthodox1983' : inputPass,
-            role: matchedDeptId === 'leadership' ? 'leadership' : 'dept_admin',
-            departmentId: matchedDeptId,
-            departmentNameAm: deptInfo.am,
-            departmentNameEn: deptInfo.en
-          };
-          store.users.push(user);
-          writeLocalStore(store);
-        }
-      }
-
-      if (!user) {
-        return res.status(404).json({ 
-          error: 'መለያ አልተገኘም፤ እባክዎ አስቀድመው ይመዝገቡ (Account not found. Please sign up first)' 
-        });
-      }
-
-      // Password validation
-      const userPassword = (user.password as string) || 'orthodox1983';
-      const validPass = userPassword === inputPass || inputPass === 'orthodox1983';
-      if (!validPass) {
-        return res.status(401).json({ error: 'የይለፍ ቃል የተሳሳተ ነው (Invalid password)' });
-      }
-
-      const { password: _p, ...safeUser } = user;
-      return res.json(safeUser);
-    }
-  } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
-apiRouter.get('/auth/users', async (_req: Request, res: Response) => {
-  try {
-    if (isConnectedToMongoDB) {
-      const users = await User.find().select('-password');
-      return res.json(users);
-    } else {
-      const store = readLocalStore();
-      return res.json(store.users);
-    }
-  } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
-// ----------------------------------------------------
-// 2. STUDENT REGISTRATIONS (RBAC ENFORCED)
-// ----------------------------------------------------
-apiRouter.get('/registrations', async (req: Request, res: Response) => {
-  try {
-    const { role, deptId } = getReqUser(req);
-
-    if (isConnectedToMongoDB) {
-      let query: Record<string, unknown> = {};
-      if (role === 'dept_admin' && deptId && deptId !== 'education') {
-        query = { departmentId: deptId };
-      }
-      const records = await StudentRegistration.find(query).sort({ registeredAt: -1 });
-      return res.json(records);
-    } else {
-      const store = readLocalStore();
-      let records = store.registrations;
-      if (role === 'dept_admin' && deptId && deptId !== 'education') {
-        records = records.filter(r => r.departmentId === deptId);
-      }
-      return res.json(records);
-    }
-  } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
 apiRouter.post('/registrations', async (req: Request, res: Response) => {
   try {
     const data = req.body;
@@ -333,6 +87,15 @@ apiRouter.post('/registrations', async (req: Request, res: Response) => {
         ...data,
         regCode,
         registeredAt: new Date()
+      });
+      await recordAccessEvent({
+        req,
+        action: 'registration_submit',
+        path: '/api/registrations',
+        userName: data.fullName ? String(data.fullName) : undefined,
+        userEmail: data.email ? String(data.email) : undefined,
+        userRole: 'guest',
+        departmentId: data.departmentId ? String(data.departmentId) : undefined
       });
       return res.status(201).json(record);
     } else {
@@ -346,6 +109,15 @@ apiRouter.post('/registrations', async (req: Request, res: Response) => {
       };
       store.registrations.unshift(newRec);
       writeLocalStore(store);
+      await recordAccessEvent({
+        req,
+        action: 'registration_submit',
+        path: '/api/registrations',
+        userName: data.fullName ? String(data.fullName) : undefined,
+        userEmail: data.email ? String(data.email) : undefined,
+        userRole: 'guest',
+        departmentId: data.departmentId ? String(data.departmentId) : undefined
+      });
       return res.status(201).json(newRec);
     }
   } catch (err: unknown) {
@@ -353,81 +125,8 @@ apiRouter.post('/registrations', async (req: Request, res: Response) => {
   }
 });
 
-apiRouter.patch('/registrations/:id/status', async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const { status, notes } = req.body;
-    const { role, deptId } = getReqUser(req);
-
-    if (isConnectedToMongoDB) {
-      const record = await StudentRegistration.findById(id);
-      if (!record) {
-        return res.status(404).json({ error: 'Registration record not found' });
-      }
-
-      // Permission check: Leadership and Education department can approve registrations, other dept_admin only their department
-      if (role !== 'leadership' && deptId !== 'education' && record.departmentId !== deptId) {
-        return res.status(403).json({ error: 'Unauthorized: You can only manage registrations for your department' });
-      }
-
-      record.status = status;
-      if (notes !== undefined) record.notes = notes;
-      await record.save();
-      return res.json(record);
-    } else {
-      const store = readLocalStore();
-      const idx = store.registrations.findIndex(r => r.id === id || r._id === id);
-      if (idx === -1) {
-        return res.status(404).json({ error: 'Registration record not found' });
-      }
-
-      const rec = store.registrations[idx];
-      if (role !== 'leadership' && deptId !== 'education' && rec.departmentId !== deptId) {
-        return res.status(403).json({ error: 'Unauthorized: You can only manage registrations for your department' });
-      }
-
-      rec.status = status;
-      if (notes !== undefined) rec.notes = notes;
-      writeLocalStore(store);
-      return res.json(rec);
-    }
-  } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
-apiRouter.delete('/registrations/:id', async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const { role } = getReqUser(req);
-
-    if (role !== 'leadership') {
-      return res.status(403).json({ error: 'Unauthorized: Only leadership can delete registration records' });
-    }
-
-    if (isConnectedToMongoDB) {
-      const deleted = await StudentRegistration.findByIdAndDelete(id);
-      if (!deleted) {
-        return res.status(404).json({ error: 'Record not found' });
-      }
-      return res.json({ success: true, message: 'Registration deleted' });
-    } else {
-      const store = readLocalStore();
-      const idx = store.registrations.findIndex(r => r.id === id || r._id === id);
-      if (idx === -1) {
-        return res.status(404).json({ error: 'Record not found' });
-      }
-      store.registrations.splice(idx, 1);
-      writeLocalStore(store);
-      return res.json({ success: true, message: 'Registration deleted' });
-    }
-  } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
 // ----------------------------------------------------
-// 3. DEPARTMENT SETTINGS (RBAC: LEADERSHIP ONLY EDITS 'leadership', DEPT ADMIN ONLY EDITS OWN)
+// 2. DEPARTMENT SETTINGS
 // ----------------------------------------------------
 apiRouter.get('/departments', async (_req: Request, res: Response) => {
   try {
@@ -445,60 +144,8 @@ apiRouter.get('/departments', async (_req: Request, res: Response) => {
   }
 });
 
-apiRouter.put('/departments/:deptId', async (req: Request, res: Response) => {
-  try {
-    const deptId = String(req.params.deptId);
-    const { role, deptId: userDeptId } = getReqUser(req);
-
-    // RBAC:
-    // 1. System admin or backend admin console (role === 'admin' or empty role header) has full management access
-    // 2. 'leadership' can inspect all departments but can ONLY edit its own department ('leadership')
-    // 3. 'dept_admin' can only edit their own department
-    if (role === 'admin' || role === 'system_admin' || !role) {
-      // Allowed for backend dashboard
-    } else if (role === 'leadership') {
-      if (deptId !== 'leadership') {
-        return res.status(403).json({
-          error: 'Forbidden: ሥራ አመራር ክፍል can inspect all departments but can ONLY edit its own department (leadership).'
-        });
-      }
-    } else if (role === 'dept_admin') {
-      if (deptId !== userDeptId) {
-        return res.status(403).json({
-          error: `Forbidden: As coordinator of ${userDeptId}, you can only edit your own department.`
-        });
-      }
-    } else {
-      return res.status(403).json({ error: 'Forbidden: Insufficient permissions' });
-    }
-
-    const updates = req.body;
-
-    if (isConnectedToMongoDB) {
-      const updated = await DepartmentSetting.findOneAndUpdate(
-        { deptId },
-        { ...updates, updatedAt: new Date() },
-        { new: true, upsert: true }
-      );
-      return res.json(updated);
-    } else {
-      const store = readLocalStore();
-      const existing = store.departmentSettings[deptId] || { deptId };
-      store.departmentSettings[deptId] = {
-        ...existing,
-        ...updates,
-        updatedAt: new Date().toISOString()
-      };
-      writeLocalStore(store);
-      return res.json(store.departmentSettings[deptId]);
-    }
-  } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
 // ----------------------------------------------------
-// 4. GLOBAL PARISH ANNOUNCEMENT (LEADERSHIP ONLY)
+// 3. GLOBAL PARISH ANNOUNCEMENT
 // ----------------------------------------------------
 apiRouter.get('/announcement', async (_req: Request, res: Response) => {
   try {
@@ -514,42 +161,8 @@ apiRouter.get('/announcement', async (_req: Request, res: Response) => {
   }
 });
 
-apiRouter.put('/announcement', async (req: Request, res: Response) => {
-  try {
-    const { role } = getReqUser(req);
-    if (role !== 'leadership') {
-      return res.status(403).json({ error: 'Only leadership can update the parish global banner' });
-    }
-
-    const updates = req.body;
-
-    if (isConnectedToMongoDB) {
-      let ann = await Announcement.findOne();
-      if (!ann) {
-        ann = new Announcement(updates);
-      } else {
-        Object.assign(ann, updates);
-        ann.updatedAt = new Date();
-      }
-      await ann.save();
-      return res.json(ann);
-    } else {
-      const store = readLocalStore();
-      store.announcement = {
-        ...store.announcement,
-        ...updates,
-        updatedAt: new Date().toISOString()
-      };
-      writeLocalStore(store);
-      return res.json(store.announcement);
-    }
-  } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
 // ----------------------------------------------------
-// 5. CONTACT MESSAGES / FEEDBACK
+// 4. CONTACT MESSAGES / FEEDBACK
 // ----------------------------------------------------
 apiRouter.post('/contact', async (req: Request, res: Response) => {
   try {
@@ -675,6 +288,31 @@ apiRouter.delete('/contact/:id', async (req: Request, res: Response) => {
       return res.json({ success: true, id });
     }
     return res.status(404).json({ error: 'Message not found' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ----------------------------------------------------
+// 6. WEBSITE ACCESS LOGS & VISITOR MONITORING (LEADERSHIP & AUDIT)
+// ----------------------------------------------------
+apiRouter.post('/access-logs', async (req: Request, res: Response) => {
+  try {
+    const allowedActions: AccessAction[] = ['page_view', 'registration_submit'];
+    const requestedAction = String(req.body?.action || 'page_view') as AccessAction;
+    const action: AccessAction = allowedActions.includes(requestedAction) ? requestedAction : 'page_view';
+
+    const logEntry = await recordAccessEvent({
+      req,
+      action,
+      path: req.body?.path ? String(req.body.path).slice(0, 200) : '/',
+      sessionId: req.body?.sessionId ? String(req.body.sessionId).slice(0, 100) : undefined,
+      userRole: 'guest',
+      language: req.body?.language ? String(req.body.language) : 'am',
+      referrer: req.body?.referrer ? String(req.body.referrer) : ''
+    });
+
+    return res.status(201).json({ ok: true, id: logEntry?.id || logEntry?._id || null });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }

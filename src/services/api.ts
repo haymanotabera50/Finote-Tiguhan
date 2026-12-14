@@ -1,47 +1,39 @@
-import { StudentRegistrationRecord, DepartmentSettings, User, SignupData } from '../types/auth';
+import { StudentRegistrationRecord, DepartmentSettings, User } from '../types/auth';
 
 const API_BASE = '/api';
 
+export interface AccessLogEntry {
+  id?: string;
+  _id?: string;
+  sessionId: string;
+  action: 'page_view' | 'registration_submit';
+  path: string;
+  userRole: string;
+  ipAddress: string;
+  deviceType: 'Mobile' | 'Tablet' | 'Desktop';
+  browser: string;
+  os: string;
+  language: string;
+  referrer?: string;
+  createdAt: string;
+}
+
+export function getVisitorId(): string {
+  try {
+    const key = 'ft_visitor_id';
+    let vid = localStorage.getItem(key);
+    if (!vid) {
+      vid = 'v-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+      localStorage.setItem(key, vid);
+    }
+    return vid;
+  } catch {
+    return 'v-anon';
+  }
+}
+
 export const api = {
-  // 1. Auth & Users
-  signup: async (data: SignupData): Promise<User> => {
-    const res = await fetch(`${API_BASE}/auth/signup`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Signup failed');
-    }
-    return res.json();
-  },
-
-  login: async (email: string, password = 'orthodox1983'): Promise<User> => {
-    const res = await fetch(`${API_BASE}/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password })
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Login failed');
-    }
-    return res.json();
-  },
-
-  // 2. Student Registrations
-  getRegistrations: async (role: string, deptId?: string): Promise<StudentRegistrationRecord[]> => {
-    const res = await fetch(`${API_BASE}/registrations`, {
-      headers: {
-        'x-user-role': role,
-        'x-user-dept': deptId || ''
-      }
-    });
-    if (!res.ok) throw new Error('Failed to fetch registrations');
-    return res.json();
-  },
-
+  // 1. Student Registrations
   createRegistration: async (data: Partial<StudentRegistrationRecord>): Promise<StudentRegistrationRecord> => {
     const res = await fetch(`${API_BASE}/registrations`, {
       method: 'POST',
@@ -52,73 +44,21 @@ export const api = {
     return res.json();
   },
 
-  updateRegistrationStatus: async (
-    id: string,
-    status: StudentRegistrationRecord['status'],
-    notes: string,
-    role: string,
-    deptId?: string
-  ): Promise<StudentRegistrationRecord> => {
-    const res = await fetch(`${API_BASE}/registrations/${id}/status`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-user-role': role,
-        'x-user-dept': deptId || ''
-      },
-      body: JSON.stringify({ status, notes })
-    });
-    if (!res.ok) throw new Error('Failed to update status');
-    return res.json();
-  },
-
-  // 3. Departments
+  // 2. Departments
   getDepartments: async (): Promise<Record<string, DepartmentSettings>> => {
     const res = await fetch(`${API_BASE}/departments`);
     if (!res.ok) throw new Error('Failed to fetch departments');
     return res.json();
   },
 
-  updateDepartment: async (
-    deptId: string,
-    settings: Partial<DepartmentSettings>,
-    role: string,
-    userDeptId?: string
-  ): Promise<DepartmentSettings> => {
-    const res = await fetch(`${API_BASE}/departments/${deptId}`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-user-role': role,
-        'x-user-dept': userDeptId || ''
-      },
-      body: JSON.stringify(settings)
-    });
-    if (!res.ok) throw new Error('Failed to update department');
-    return res.json();
-  },
-
-  // 4. Global Announcement
+  // 3. Global Announcement
   getAnnouncement: async () => {
     const res = await fetch(`${API_BASE}/announcement`);
     if (!res.ok) throw new Error('Failed to fetch announcement');
     return res.json();
   },
 
-  updateAnnouncement: async (ann: Record<string, unknown>, role: string) => {
-    const res = await fetch(`${API_BASE}/announcement`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-user-role': role
-      },
-      body: JSON.stringify(ann)
-    });
-    if (!res.ok) throw new Error('Failed to update announcement');
-    return res.json();
-  },
-
-  // 5. Contact Inquiries & Believers' Feedback
+  // 4. Contact Inquiries & Believers' Feedback
   sendContactMessage: async (data: { name: string; contactInfo: string; subject: string; message: string; departmentId?: string }) => {
     const res = await fetch(`${API_BASE}/contact`, {
       method: 'POST',
@@ -129,27 +69,32 @@ export const api = {
     return res.json();
   },
 
-  getContactMessages: async () => {
-    const res = await fetch(`${API_BASE}/contact`);
-    if (!res.ok) throw new Error('Failed to fetch contact messages');
-    return res.json();
-  },
-
-  updateContactStatus: async (id: string, status: 'unread' | 'read' | 'replied') => {
-    const res = await fetch(`${API_BASE}/contact/${id}/status`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status })
-    });
-    if (!res.ok) throw new Error('Failed to update message status');
-    return res.json();
-  },
-
-  deleteContactMessage: async (id: string) => {
-    const res = await fetch(`${API_BASE}/contact/${id}`, {
-      method: 'DELETE'
-    });
-    if (!res.ok) throw new Error('Failed to delete message');
-    return res.json();
+  // 5. Website Access Logs
+  logAccess: async (payload: {
+    action: AccessLogEntry['action'];
+    path: string;
+    user?: User | null;
+    language?: string;
+  }): Promise<void> => {
+    try {
+      const sessionId = getVisitorId();
+      await fetch(`${API_BASE}/access-logs`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-visitor-id': sessionId
+        },
+        body: JSON.stringify({
+          action: payload.action,
+          path: payload.path,
+          sessionId,
+          userRole: 'guest',
+          language: payload.language || 'am',
+          referrer: typeof document !== 'undefined' ? document.referrer : ''
+        })
+      });
+    } catch {
+      // Never disrupt user navigation if access logging fails
+    }
   }
 };
